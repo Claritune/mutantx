@@ -120,8 +120,10 @@ CRASH_OUTPUT_RE = re.compile(
 HARD_CRASH_RE = re.compile(
     r"Segmentation fault|SegFault|Bus error|Illegal instruction|Floating point exception"
     r"|AddressSanitizer|UndefinedBehaviorSanitizer|Fatal Python error|^panic: runtime error", re.M)
-# C assert() failure messages (BSD/macOS libc, glibc): an assertion, even though it aborts.
-ASSERT_ABORT_RE = re.compile(r"Assertion failed|Assertion `.*' failed")
+# Aborts that are ordinary test failures: C assert() (BSD/macOS libc, glibc) and an uncaught
+# C++ exception (libc++, libstdc++), e.g. a test that never expected the function to throw.
+ASSERT_ABORT_RE = re.compile(r"Assertion failed|Assertion `.*' failed|terminating due to uncaught exception"
+                             r"|terminate called after throwing")
 
 # Ignored dependency dirs that tests need but that are not in git.
 LINK_DIR_NAMES = {"node_modules", ".venv", "venv"}
@@ -1197,6 +1199,7 @@ class Runner:
             # A second, no-op build measures the incremental cost.
             _, _, res["build"] = self.sh(build, sandbox, timeout=3600)
         code, out, dur = self.sh(self.cfg["test_cmd"], sandbox, timeout=self.cfg.get("baseline_timeout") or 3600)
+        self._mark_build(sandbox)
         if code != 0:
             raise Fail("Baseline tests fail on unmutated code. Fix them (or narrow test-cmd) first.",
                        command=self.cfg["test_cmd"], exit_code=code, output=_tail(out, 40))
@@ -1206,6 +1209,12 @@ class Runner:
                        output=_tail(out, 20))
         res["test"] = dur
         return res
+
+    def _mark_build(self, sandbox):
+        """Without a build-cmd, a compiled language's test-cmd builds (e.g. `make test`); the next
+        write must still land in a later second than that build (whole-second mtime tools)."""
+        if not self.cfg.get("build_cmd") and self.cfg["language"] in ("cpp", "rust", "java", "csharp"):
+            sandbox.last_build_end = time.time()
 
     def classify_failure(self, code, out, stage):
         """Result fields for a failing test command: killed (maybe crashed) or compile_error."""
@@ -1245,11 +1254,13 @@ class Runner:
             q = self.quick_cmd_for(rel) if quick_ok.get(rel) else None
             if q:
                 code, out, _ = self.sh(q, sandbox, timeouts["test"])
+                self._mark_build(sandbox)
                 if code is None:
                     return {"status": "timeout", "stage": "quick", "output": _tail(out, 15)}
                 if code != 0:
                     return self.classify_failure(code, out, "quick")
             code, out, _ = self.sh(self.cfg["test_cmd"], sandbox, timeouts["test"])
+            self._mark_build(sandbox)
             if code is None:
                 return {"status": "timeout", "stage": "test", "output": _tail(out, 15)}
             if code != 0:

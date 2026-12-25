@@ -1,144 +1,155 @@
-# MutantX Demo Scenario — C++
+# MutantX live demo: C++
 
-A walkthrough for a live demo using the C++ calculator project. Covers all MutantX features. Estimated time: 15–20 minutes.
+A script for a live demo on the C++ calculator in `demos/cpp` (test command `make test`).
+About 20 minutes. Acts 4, 8 and 9 can be dropped for a shorter slot.
 
----
+Mutant generation is done by Claude, so the exact mutants, ids and score differ between runs. The
+script says what to look for, not exact numbers.
 
 ## Setup (before the demo)
 
-```bash
-# Install skills and scripts
-cp -r src/skills/* ~/.claude/skills/
-mkdir -p ~/.claude/scripts && cp src/scripts/*.py ~/.claude/scripts/
-
-# Clean any prior run
-rm -rf demos/cpp/.mutants
-
-# Verify baseline tests pass
-cd demos/cpp && make test
-# => All tests passed!
-```
-
-Make sure you're in `demos/cpp/` with a clean git state.
-
----
-
-## Act 1 — The Problem (2 min)
-
-**Talking point:** "Our tests pass. Code coverage tools would show us lines are hit. But would our tests actually catch a bug?"
-
-Show the code briefly:
-
-- `calculator.cpp` — 9 functions: basic math, clamp, factorial, fibonacci, gcd, is_prime
-- `test_calculator.cpp` — 7 test functions, but note the gaps in comments:
-  - `clamp()` and `factorial()` have **zero** test coverage
-  - `divide()` doesn't test the exception path
-  - `fibonacci()` doesn't test fib(0) or fib(1)
-  - `gcd()` doesn't test when an argument is 0
-  - `is_prime()` doesn't test boundaries: 0, 1, 2, negatives
-
-**Talking point:** "Let's find out exactly how good these tests are."
-
----
-
-## Act 2 — Full Mutation Test Run (5 min)
-
-Run the full pipeline with one command:
-
-```
-/mutate test-cmd="make test"
-```
-
-**What to narrate as each phase runs:**
-
-1. **Detect** — "MutantX identifies this as C++, finds `calculator.cpp` as the source file, and uses `make test` as the test command."
-
-2. **Generate** — "The AI reads the code and generates ~5 realistic bugs per file — not random AST transforms, but the kind of mistakes a developer would actually make. Off-by-one errors, swapped arguments, removed checks."
-
-3. **Test** — "Now we apply each bug, run the tests, and revert. This is a deterministic Python script — no AI tokens. We can re-run this as many times as we want for free."
-
-4. **Report** — "We get a mutation score and a detailed report with suggested tests for every bug we missed."
-
-**Key moment:** Point out the mutation score. It should be well below 80%, confirming the test suite has real gaps.
-
-**Show the report:**
+The demo edits the C++ files (a hand-written bug, a new test), so run it in a copy of the demo,
+not in the MutantX clone. Use a fresh `MUTANTX_HOME` so no earlier mutants or saved commands
+are reused.
 
 ```bash
-cat .mutants/report.md
+# MutantX installed as a plugin (/plugin install mutantx --marketplace Claritune/mutantx)
+# or from a clone with ./install.sh
+
+rm -rf /tmp/mx-demo /tmp/mx-demo-home
+cp -R ~/Code/mutantx/demos/cpp /tmp/mx-demo
+cd /tmp/mx-demo
+git init -q && git add -A && git commit -qm "C++ calculator demo"
+
+make test && make clean     # => All tests passed!
+export MUTANTX_HOME=/tmp/mx-demo-home
+claude                      # start Claude Code here, with MUTANTX_HOME set
 ```
 
-Walk through 2–3 survived mutants. For each one, show:
-- The diff (what bug was injected)
-- Why it matters (what could go wrong in production)
-- The suggested test (copy-pasteable)
+Have `calculator.cpp` and `test_calculator.cpp` open in an editor.
 
----
+Without the copy, the same run works from the root of the MutantX clone with
+`/mutantx:mutate files="demos/cpp/calculator.cpp"` (it detects workdir `demos/cpp`, `make -j` and
+`make test`). Acts 6 and 7 then edit files in the clone; revert them afterwards.
 
-## Act 3 — Caching (2 min)
+## Act 1: the problem (2 min)
 
-**Talking point:** "Mutants are cached as patch files. If we run again without changing code, generation is skipped entirely."
+**Say:** "These tests pass. A coverage tool would show most lines as hit. Would they catch a bug?"
+
+Show the code:
+
+- `calculator.cpp`: 9 functions: add, subtract, multiply, divide, clamp, factorial, fibonacci,
+  gcd, is_prime.
+- `test_calculator.cpp`: 7 test functions using `assert`. The comments admit the gaps:
+  - `clamp()` and `factorial()` have no tests at all,
+  - `divide()` never checks the divide-by-zero exception,
+  - `fibonacci()` never checks `fib(0)` or `fib(1)`,
+  - `gcd()` never passes a 0,
+  - `is_prime()` never checks 0, 1, 2 or negatives.
+
+**Say:** "Mutation testing puts realistic bugs into the code and checks whether the tests fail.
+Let's see how many of these gaps it finds without being told."
+
+## Act 2: the first run (5 min)
 
 ```
-/mutate test-cmd="make test"
+/mutantx:mutate
 ```
 
-**Point out:** "It says 'Cached: N mutants for 1 unchanged file' — zero AI tokens spent on generation. Only testing runs again."
+Narrate as it goes:
 
----
+1. **Plan.** "The runner detects C++ with a Makefile: build `make -j`, test `make test`, one file
+   to mutate, `calculator.cpp`. The header has no logic, so it's skipped." Claude asks once
+   whether the commands are right. Confirm. "They're saved for this repo; next time no
+   questions."
+2. **Generate.** "Claude reads the C/C++ guide and the source, not the tests, and picks about
+   five bugs a person could write: off-by-ones, inverted conditions, wrong return values. It
+   sends each as an original/replacement text pair; the runner builds and checks the patch."
+3. **Run.** "This runs in the background in a sandbox copy under `~/.mutantx`, not in my
+   checkout. For each mutant: apply, build, run the tests, restore." Ask "how is it going?" to
+   show `status` (done/total, counts, ETA). The demo suite is fast; the run takes seconds.
+4. **Report.** Claude presents the score with the number of mutants scored, and the biggest gaps.
 
-## Act 4 — Incremental Regeneration (3 min)
+**Key moment:** the score is low. Point at the "scored" count: "Five or eight mutants is a
+sample, and the report says so. Still, every survivor is a concrete bug the tests would let
+through."
 
-**Talking point:** "Now let's see what happens when we change code. Only the changed file gets new mutants."
+If a mutant shows as `crashed` (a segfault, say): "Still counted as caught, but a crash stops the
+run, so the tests after it didn't run." Failed `assert()`s and uncaught exceptions are plain
+kills, not crashes.
 
-Make a small edit to `calculator.cpp` — for example, add a helper function or modify a comment in a function body. Then run:
+## Act 3: survivor analysis (3 min)
+
+Open the report. Claude printed the path; `where` shows it too.
+
+Walk through 2–3 survivors. For each:
+
+- **The diff:** what bug was injected.
+- **Why it matters:** Claude's explanation of what would break.
+- **Suggested test:** an `assert`-style test in the project's own style that fails with the bug.
+
+**Say:** "For each survivor Claude decided: real gap, or equivalent, meaning no input can tell the
+difference. Equivalent ones are excluded from the score. 'Hard to test' doesn't count as
+equivalent."
+
+Point out the **Recommendations** section and the **By file** table.
+
+## Act 4: caching (1 min)
+
+Run again without changing anything:
 
 ```
-/mutate test-cmd="make test"
+/mutantx:mutate
 ```
 
-**Point out:** The output shows the file hash changed, so mutants are regenerated for that file only. Other files (if there were multiple) would keep their cached mutants.
+**Point out:** "The plan says `calculator.cpp` is cached: no generation, no tokens. Nothing in the
+tree changed, so the results are still valid and nothing is re-tested. Mutants are stored by the
+file's content hash, results by a fingerprint of the whole tree plus the commands."
 
----
+## Act 5: the checkout is untouched (1 min)
 
-## Act 5 — Manual Mutation Capture (3 min)
+In a terminal:
 
-**Talking point:** "What if you want to test a specific 'what if' scenario? You can manually inject a bug and capture it."
+```bash
+git status        # clean
+```
 
-Edit `calculator.cpp` to introduce a specific bug. For example, change the off-by-one in `is_prime`:
+**Say:** "Every mutant was applied, built and tested in the sandbox. My working tree was never
+written to, so there's nothing to revert and no clean-tree requirement. I could have kept editing
+during the run."
+
+## Act 6: a hand-written mutant (3 min)
+
+**Say:** "Say I want to know whether one specific bug would be caught."
+
+Edit `calculator.cpp`, in `is_prime`:
 
 ```cpp
-// Change line 83:
-//   if (n <= 1) return false;
-// to:
-//   if (n < 1) return false;
+    if (n <= 1) {     // change to:   if (n < 1) {
+        return false;
+    }
 ```
 
-Now capture it:
+Save, don't commit. Then:
 
-```bash
-python3 ~/.claude/scripts/mx-capture.py -d "is_prime returns true for n=1"
+```
+/mutantx:mutate capture=true
 ```
 
 **Point out:**
-- The script shows the diff, saves it as a patch, and reverts the file
-- The mutant appears in `manifest.json` with `category: "manual"`
-- It coexists with AI-generated mutants
 
-Test the manual mutant:
+- "The edit is stored as a mutant of the committed file, marked as hand-written."
+- "The runner doesn't revert it for me. Claude offers to run `git restore calculator.cpp` and
+  asks first, because it discards my edit." Accept, or run it yourself.
+- Let Claude continue to the run. The hand-written mutant is tested with the generated ones.
 
-```bash
-python3 ~/.claude/scripts/mx-test.py --skip-validation
-```
+**Key moment:** it survives. "No test checks `is_prime(1)`. A real boundary bug, and now we know
+the suite wouldn't catch it."
 
-**Key moment:** If this manual mutant survives, it proves the tests don't cover `is_prime(1)` — which is a real boundary bug.
+## Act 7: close a gap and re-test only the survivors (3 min)
 
----
-
-## Act 6 — Zero-Token Re-testing (2 min)
-
-**Talking point:** "Once mutants exist as patches, testing is free. No AI needed. Let's add a test and re-run."
-
-Add a test to `test_calculator.cpp` that catches one of the survived mutants. For example, if a `factorial` mutant survived, add:
+Pick a survivor from the report, for example one in `factorial` or `is_prime`. Ask Claude to add
+its suggested test, or paste one into `test_calculator.cpp`:
 
 ```cpp
 void test_factorial() {
@@ -146,80 +157,89 @@ void test_factorial() {
     assert(factorial(1) == 1);
     assert(factorial(5) == 120);
 }
+
+void test_is_prime_boundaries() {
+    assert(is_prime(1) == false);
+    assert(is_prime(2) == true);
+    assert(is_prime(25) == false);
+}
 ```
 
-Don't forget to call it from `main()`.
+and call both from `main()`. Then:
 
-Reset mutant statuses and re-test directly from the terminal:
+```
+/mutantx:mutate retest=survivors
+```
+
+**Point out:**
+
+- "No generation: `calculator.cpp` didn't change, so its mutants are reused."
+- "The tests changed, so results would normally all be re-tested. With `retest=survivors`, the
+  earlier kills are kept and only the survivors run again."
+- **Show the improved score.** The mutants the new tests target are now killed, including the
+  hand-written `is_prime(1)` one.
+
+## Act 8: change the code, regenerate one file (2 min)
+
+Make a real change to `calculator.cpp`, for example a new guard in `clamp`:
+
+```cpp
+double clamp(double value, double min_val, double max_val) {
+    if (min_val > max_val) {
+        throw std::invalid_argument("min greater than max");
+    }
+    ...
+```
+
+```
+/mutantx:mutate
+```
+
+**Point out:** "The file's content hash changed, so the plan marks it `changed` and Claude
+generates mutants for this version. In a bigger repo every other file keeps its cached mutants.
+If I undo the change, the old version's mutants are still stored and get reused."
+
+## Act 9: the runner without Claude (1 min)
+
+**Say:** "Generation needs Claude. Running doesn't. In CI, cached mutants can be re-tested with
+the plain runner."
 
 ```bash
-python3 ~/.claude/scripts/mx-test.py
+R=~/Code/mutantx/skills/mutate/runner.py     # or the plugin's skills/mutate/runner.py
+python3 $R plan
+python3 $R run
+python3 $R report --fail-under 70; echo "exit $?"    # exit 3 below 70%
 ```
 
-**Point out:** "Zero tokens. We just re-ran the entire mutation test suite using only the cached patches. The score should improve."
-
-Regenerate the report:
-
-```bash
-python3 ~/.claude/scripts/mx-report.py
-```
-
-**Show the improved score.** The factorial mutant should now be killed.
-
----
-
-## Act 7 — Running Individual Phases (2 min)
-
-**Talking point:** "Each phase is independently invocable. You can run just detection, just generation, or just reporting."
-
-Show a few examples:
-
-```
-# Just detect — useful to verify MutantX understands your project
-/mx-detect test-cmd="make test"
-
-# Generate more mutants per file
-/mx-generate count="8"
-
-# Just the report with AI analysis
-/mx-report
-```
-
-**Talking point:** "You can also run the scripts directly from the terminal without Claude Code at all — validation, testing, and reporting are all plain Python with zero dependencies."
-
-```bash
-python3 ~/.claude/scripts/mx-validate.py
-python3 ~/.claude/scripts/mx-test.py
-python3 ~/.claude/scripts/mx-report.py
-```
-
----
+Output is JSON. With `MUTANTX_HOME` pointing at a cached directory, mutants persist between CI runs.
 
 ## Closing (1 min)
 
-**Key takeaways to summarize:**
+1. **Mutation testing checks the tests, not just which lines ran.**
+2. **The mutants are realistic bugs** chosen by reading the code, not every operator swapped
+   everywhere: a handful per file, few equivalent or uncompilable ones.
+3. **Each survivor comes with why it matters and a test** in the project's own style.
+4. **Your checkout is never touched.** Mutants run in a sandbox copy; nothing is written to the
+   repo.
+5. **Cached by content.** Tokens are spent once per file version; re-testing is free, and
+   `retest=survivors` re-checks just the gaps after adding tests.
+6. **Your own bugs too.** `capture=true` turns an uncommitted edit into a mutant.
 
-1. **Mutation testing > code coverage** — it tests whether your tests actually catch bugs, not just whether lines execute
-2. **AI-generated mutants are realistic** — they represent bugs developers actually make, not mechanical AST transforms
-3. **Zero-token re-testing** — generate once, test unlimited times from the terminal
-4. **Per-file caching** — change one file, only that file's mutants regenerate
-5. **Manual mutations** — capture your own "what if" scenarios alongside AI-generated ones
-6. **Modular design** — each phase works independently; scripts need no external packages
-7. **Language-agnostic** — works with C++, Python, JS/TS, Rust, Go, Java, C#, Ruby, Elixir
+## Afterwards
 
----
+```bash
+rm -rf /tmp/mx-demo /tmp/mx-demo-home
+```
 
-## Quick Reference — Commands Used
+## Quick reference
 
-| Command | What It Does | Tokens? |
+| Command | What it does | Tokens |
 |---|---|---|
-| `/mutate test-cmd="make test"` | Full pipeline | Yes |
-| `/mx-detect test-cmd="make test"` | Detect project setup | Yes |
-| `/mx-generate count="8"` | Generate mutants | Yes |
-| `/mx-validate` | AI review of changed mutants | Yes |
-| `/mx-report` | Report with AI analysis | Partial |
-| `python3 mx-capture.py -d "desc"` | Capture manual mutation | No |
-| `python3 mx-validate.py` | Check mutant validity | No |
-| `python3 mx-validate.py --promote` | Trust changed patches | No |
-| `python3 mx-test.py` | Test all pending mutants | No |
-| `python3 mx-report.py` | Generate stats report | No |
+| `/mutantx:mutate` | plan, generate for new or changed files, run, report, analyse survivors | for generation and analysis |
+| `/mutantx:mutate files="demos/cpp/calculator.cpp"` | the same, from the root of the MutantX clone | same |
+| `/mutantx:mutate capture=true` | store your uncommitted edit as a hand-written mutant | none for the capture |
+| `/mutantx:mutate retest=survivors` | keep earlier kills, re-test the rest | analysis of new survivors only |
+| `/mutantx:mutate regen=true` | discard cached generated mutants for the selected files | yes |
+| `python3 runner.py status` | progress of the current or last run | none |
+| `python3 runner.py where` | report, store and sandbox paths | none |
+| `python3 runner.py plan` / `run` / `report --fail-under N` | re-test cached mutants without Claude | none |

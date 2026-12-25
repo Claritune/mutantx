@@ -74,6 +74,7 @@ per repo, so later runs need no arguments.
 | `quick-cmd` | fast first pass per mutant, `{file}`/`{dir}` substituted (e.g. `jest --findRelatedTests {file}`) |
 | `build-cmd` | build step; a failure means "did not compile" (excluded from the score), not "killed" |
 | `setup-cmd` | one-time sandbox setup, e.g. `cmake -S . -B build-mutantx` |
+| `workdir` | folder the commands run in (default: the project folder nearest the selected files) |
 | `count` | mutants per file (default 5) |
 | `max-files` | cap on files (default 40, keeps the ones with most logic) |
 | `jobs` | parallel sandboxes (default 1) |
@@ -126,7 +127,7 @@ no orphaned test processes.
 
 | Status | Meaning | Score |
 |---|---|---|
-| `killed` | a test failed (flagged `crashed` if the test process segfaulted, hit a sanitizer or panicked; C `assert()` aborts are plain kills) | detected |
+| `killed` | a test failed (flagged `crashed` if the test process segfaulted, hit a sanitizer or panicked; C `assert()` aborts and uncaught C++ exceptions are plain kills) | detected |
 | `timeout` | tests hung (e.g. infinite loop, deadlock) | detected |
 | `survived` | all tests passed | missed |
 | `compile_error` | the build failed, or Go `[build failed]` / TS `error TSxxxx` | excluded |

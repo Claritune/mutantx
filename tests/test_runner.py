@@ -455,6 +455,8 @@ def _runner_module():
     (2, "make: *** [test] Segmentation fault: 11", "Segmentation fault"),
     (1, "panic: runtime error: invalid memory address or nil pointer dereference", "panic: runtime error"),
     (1, "--- FAIL: TestX (0.00s)\n    x_test.go:9: got 1", None),
+    (134, "libc++abi: terminating due to uncaught exception of type std::invalid_argument", None),
+    (134, "terminate called after throwing an instance of 'std::out_of_range'", None),
 ])
 def test_crash_classification(code, out, expected):
     assert _runner_module().crash_signal(code, out) == expected

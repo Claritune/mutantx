@@ -1,7 +1,7 @@
 ---
 name: mutate
 description: AI-powered mutation testing. Injects realistic bugs into source code, runs the project's tests against each one in an isolated sandbox, and reports a mutation score plus the surviving bugs with suggested tests. Use when the user asks how good their tests are, wants mutation testing or a mutation score, or wants to find untested behaviour (whole repo or just a branch's changes). Works best with TypeScript/JavaScript, Python, Go and C/C++.
-argument-hint: '[files="glob,..."] [since=main] [test-cmd="..."] [count=5] [jobs=N] [regen=true]'
+argument-hint: '[files="glob,..."] [exclude=...] [since=main] [test-cmd="..."] [workdir=dir] [count=5] [jobs=N] [retest=survivors] [regen=true] [capture=true]'
 ---
 
 # MutantX: AI-powered mutation testing
@@ -42,6 +42,7 @@ repository root (any directory inside the repo works).
 | `quick-cmd="..."` | `plan --quick-cmd` | fast first pass per mutant; `{file}` and `{dir}` are substituted |
 | `build-cmd="..."` | `plan --build-cmd` | build step; a failure means "did not compile", not "killed" |
 | `setup-cmd="..."` | `plan --setup-cmd` | one-time sandbox setup (e.g. cmake configure) |
+| `workdir=dir` | `plan --workdir` | folder the commands run in (default: the project folder nearest the selected files) |
 | `count=5` | `plan --count` | mutants per file (default 5) |
 | `max-files=40` | `plan --max-files` | cap on files (keeps the ones with most logic) |
 | `regen=true` | `plan --regen` | discard cached mutants for the selected files |
@@ -277,7 +278,8 @@ generated mutants, unless the user only wants their own.
 - **Many `compile_error`s:** the mutants are not type-correct. Follow the language guide, and
   prefer value and condition changes over structural ones.
 - **`crashed` on killed mutants:** the mutant made the test process crash (segfault, sanitizer,
-  Go panic). It still counts as killed. C `assert()` aborts are ordinary kills, not crashes.
+  Go panic). It still counts as killed. C `assert()` aborts and uncaught C++ exceptions are
+  ordinary kills, not crashes.
 - **Flaky tests:** a flaky failure marks a mutant as killed and inflates the score. Suggest
   narrowing `test-cmd` to the deterministic suites.
 - **Old `.mutants/` directory in the repo:** it came from an earlier version and is no longer
