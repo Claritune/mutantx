@@ -12,7 +12,6 @@ AI-powered mutation testing, shipped as a Claude Code plugin (`mutantx`, skill `
   repo as the plugin. Bump `version` to ship an update. Check with `claude plugin validate .`.
 - `install.sh`: dev install; links the repo as `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/mutantx`
   (loads as `mutantx@skills-dir`).
-- `.claude/skills/mutate/`: the previous version, kept for reference. Not part of the plugin.
 - `tests/test_runner.py`: end-to-end tests that build throwaway repos per language.
 
 ## Invariants (don't break these)
