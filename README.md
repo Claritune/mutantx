@@ -1,202 +1,191 @@
 # MutantX
 
-AI-powered mutation testing skill for [Claude Code](https://docs.anthropic.com/en/docs/claude-code). Uses LLM intelligence to generate semantically meaningful code mutations, run your test suite against each one, and report exactly where your tests have gaps.
+AI-powered mutation testing as a global [Claude Code](https://code.claude.com) skill. Claude
+writes realistic bugs into your code. A runner tests each one against your suite in an isolated
+sandbox, and you get a mutation score, the bugs your tests missed, and the tests that would
+catch them.
 
-Unlike traditional AST-based mutation tools (Stryker, PIT, mutmut), MutantX understands your code. It generates mutations that represent realistic bugs — off-by-one errors, swapped arguments, forgotten null checks — rather than applying blind syntactic transformations. It also avoids equivalent mutants (mutations that don't change behavior) which plague traditional tools.
+Built for TypeScript/JavaScript, Python, Go and C/C++. Rust, Java, C#, Ruby and Elixir work
+with basic detection.
 
-## What Is Mutation Testing?
+## Why mutation testing, and why AI
 
-Mutation testing measures how good your tests actually are. Code coverage tells you which lines run during tests, but not whether the tests would catch a bug on those lines. Mutation testing answers that question directly:
+Coverage tells you which lines ran. Mutation testing tells you whether your tests would notice
+if those lines were wrong:
 
-1. **Inject a bug** (a "mutant") into your source code
-2. **Run your tests** against the mutated code
-3. **If the tests fail** → the mutant is "killed" (your tests caught the bug)
-4. **If the tests pass** → the mutant "survived" (your tests missed it)
+1. Inject a bug (a *mutant*) into the source.
+2. Run the tests. If they fail, the mutant is **killed**; if they pass, it **survived**.
+3. **Mutation score** = killed / (killed + survived).
 
-The **mutation score** — the percentage of mutants killed — is a much stronger indicator of test suite quality than code coverage alone.
+Classic tools (Stryker, mutmut, PIT, go-mutesting, Mull) apply every syntactic operator
+everywhere. That gives thousands of mutants, many of them equivalent or trivial. MutantX
+generates a few mutants per file that read like real bugs: `??` → `||`, a shadowed `err`, an
+off-by-one at a pagination boundary, a missing `await`. For each survivor, Claude explains why
+it matters and writes the test.
 
-## Installation
-
-### Project-level (single project)
-
-Copy the skill into your project's Claude Code configuration:
-
-```bash
-mkdir -p .claude/skills
-cp -r path/to/mutantx/.claude/skills/mutate .claude/skills/mutate
-```
-
-### User-level (all projects)
-
-Install globally so `/mutate` is available in every project:
+## Install
 
 ```bash
-cp -r path/to/mutantx/.claude/skills/mutate ~/.claude/skills/mutate
+git clone <this repo> ~/Code/mutantx
+~/Code/mutantx/install.sh      # symlinks skills/mutate into ${CLAUDE_CONFIG_DIR:-~/.claude}/skills/
 ```
 
-## Usage
+The symlink means a `git pull` here updates the skill. Use `--copy` for a static copy,
+`--dir PATH` for another skills directory, and `--uninstall` to remove it.
 
-Inside Claude Code, invoke the skill with:
+Requirements: Python ≥ 3.8 (stdlib only), git, and your project's own toolchain.
 
-```
-/mutate
-```
+## Use
 
-That's it. MutantX auto-detects your language, test command, and source files.
-
-### Arguments
-
-All arguments are optional:
-
-| Argument | Description | Example |
-|----------|-------------|---------|
-| `files` | Glob pattern(s) for source files to mutate. Comma-separated for multiple. | `files="src/**/*.ts"` |
-| `test-cmd` | Command to run the test suite. | `test-cmd="pytest -x"` |
-| `count` | Max mutants to generate per source file. Default: 5. | `count="10"` |
-| `regen` | Force regeneration of mutants, ignoring cache. | `regen="true"` |
-
-### Examples
+In any repository, inside Claude Code:
 
 ```
-# Auto-detect everything
-/mutate
-
-# Target specific files with more mutants
-/mutate files="src/billing/**/*.ts" count="10"
-
-# Use a custom test command
-/mutate test-cmd="npm run test:unit"
-
-# Regenerate mutants after refactoring
-/mutate regen="true"
-
-# Combine arguments
-/mutate files="lib/**/*.py" test-cmd="pytest tests/ -x" count="8"
+/mutate                                   # auto-detect everything
+/mutate since=main                        # only code changed on this branch (PR mode)
+/mutate files="src/billing/**/*.ts"       # target an area
+/mutate test-cmd=".venv/bin/python -m pytest tests/unit -x -q"
+/mutate jobs=4                            # parallel sandboxes
+/mutate retest=survivors                  # after adding tests: re-check only the survivors
+/mutate regen=true                        # throw away cached mutants for the selected files
 ```
 
-## How It Works
+On the first run in a repo, Claude shows the detected commands and asks once. They are saved
+per repo, so later runs need no arguments.
 
-MutantX runs in four phases:
+| Argument | Meaning |
+|---|---|
+| `files`, `exclude` | comma-separated globs |
+| `since` | git ref; mutate only files and lines changed since the merge base |
+| `language` | choose the language in a mixed repo |
+| `test-cmd` | full test command (must exit non-zero on failure) |
+| `quick-cmd` | fast first pass per mutant, `{file}`/`{dir}` substituted (e.g. `jest --findRelatedTests {file}`) |
+| `build-cmd` | build step; a failure means "did not compile" (excluded from the score), not "killed" |
+| `setup-cmd` | one-time sandbox setup, e.g. `cmake -S . -B build-mutantx` |
+| `count` | mutants per file (default 5) |
+| `max-files` | cap on files (default 40, keeps the ones with most logic) |
+| `jobs` | parallel sandboxes (default 1) |
+| `retest` | `changed` (default), `survivors`, `all` |
+| `timeout` | fixed seconds per test run (default: 2× baseline + 10s) |
+| `fail-under` | report exits non-zero below this score (for CI) |
 
-### Phase 1: Project Detection
-
-Automatically identifies your project by scanning for indicator files:
-
-| File | Language | Default Test Command |
-|------|----------|---------------------|
-| `package.json` | JavaScript / TypeScript | reads `scripts.test`, falls back to `npx jest` or `npx vitest run` |
-| `pyproject.toml` | Python | `pytest` |
-| `Cargo.toml` | Rust | `cargo test` |
-| `go.mod` | Go | `go test ./...` |
-| `pom.xml` | Java (Maven) | `mvn test` |
-| `build.gradle` | Java (Gradle) | `./gradlew test` |
-| `*.sln` / `*.csproj` | C# | `dotnet test` |
-| `mix.exs` | Elixir | `mix test` |
-| `Gemfile` | Ruby | `bundle exec rspec` |
-
-Source files are selected automatically, excluding tests, generated code, vendored dependencies, and config files.
-
-### Phase 2: Mutant Generation
-
-The AI reads each source file and generates mutations across 12 categories:
-
-| Category | What It Does | Example |
-|----------|-------------|---------|
-| Arithmetic Operator | Changes `+` to `-`, `*` to `/`, etc. | `a + b` → `a - b` |
-| Relational Boundary | Introduces off-by-one errors | `i < len` → `i <= len` |
-| Logical Operator | Swaps `&&`/`||` | `a && b` → `a \|\| b` |
-| Negated Conditional | Inverts conditions | `if (x > 0)` → `if (x <= 0)` |
-| Return Value | Changes function returns | `return result` → `return null` |
-| Removed Call | Removes function calls | `list.sort()` → *(removed)* |
-| Constant Mutation | Changes literals | `timeout = 30` → `timeout = 0` |
-| Argument Swap | Swaps arguments | `range(start, end)` → `range(end, start)` |
-| Exception Handling | Weakens error handling | Empties a `catch` block |
-| Collection Operation | Changes collection methods | `.filter(...)` → `.map(...)` |
-| Early Return | Adds/removes early returns | Removes a guard clause |
-| Null Injection | Injects null/nil/None | `getUser()` → `null` |
-
-Each mutant changes exactly one thing and is verified to be syntactically valid and semantically different from the original (not an equivalent mutant).
-
-**What it skips:** type declarations, imports, comments, logging statements, dead code, and config-only constants.
-
-### Phase 3: Testing
-
-1. **Pre-flight** — verifies your working tree is clean and baseline tests pass
-2. **For each mutant:**
-   - Applies the patch with `git apply`
-   - Runs the test command (with a timeout to catch infinite loops)
-   - Records the result: killed, survived, timeout, or skipped
-   - Reverts the patch with `git apply -R`
-3. **Progress is saved** after each mutant — interrupted runs resume where they left off
-
-### Phase 4: Reporting
-
-Generates `.mutants/report.md` with:
-
-- **Mutation score** — percentage of mutants killed
-- **Survived mutants** — full diff, explanation of what kind of bug it represents, and a concrete test suggestion to close the gap
-- **Killed mutants** — summary table
-- **Recommendations** — prioritized list of areas needing better test coverage
-
-Score interpretation:
-- **> 80%** — Strong test suite
-- **60–80%** — Moderate, meaningful gaps exist
-- **< 60%** — Weak, many realistic bugs would go undetected
-
-## Caching
-
-Generated mutants are saved to `.mutants/` and reused on subsequent runs:
+## How it works
 
 ```
-.mutants/
-├── manifest.json          # Metadata, config, per-file hashes, and test results
-├── report.md              # Human-readable report
-└── patches/
-    ├── 001.patch          # Individual unified diffs
-    ├── 002.patch
-    └── ...
+plan ──► Claude generates mutants ──► add ──► run (background) ──► report ──► Claude analyses survivors ──► annotate
 ```
 
-### Per-File Cache Invalidation
+| Step | Who | What |
+|---|---|---|
+| `plan` | runner | detect language and commands, select files (skips tests, generated and vendored code, logic-free files), report which files already have cached mutants |
+| generate | Claude | read each file plus the language guide, choose realistic single-fault mutants |
+| `add` | runner | Claude sends `{original, replacement, line}`. The runner finds the text, rejects ambiguous, duplicate or (for Python) syntactically invalid mutants, and builds the patch. Claude never writes diffs |
+| `run` | runner | sync the working tree into a sandbox, run setup once, check the baseline, then per mutant: apply → build → quick tests → full tests → restore |
+| `report` | runner | score, per-file table, survivors with diffs |
+| analyse | Claude | per survivor: real gap (with a suggested test) or equivalent (excluded) |
 
-MutantX tracks a SHA-256 content hash for each mutated source file. On subsequent runs, it compares the stored hash against the current file content:
+### Isolation: your checkout is never modified
 
-- **File unchanged** — its mutants are kept as-is (no LLM call needed)
-- **File changed** — only that file's mutants are discarded and regenerated
-- **File added** — new mutants are generated
-- **File deleted** — its mutants are cleaned up
+Mutants are applied in a **sandbox copy** of the repo under `~/.mutantx/`, never in your
+working tree. You can keep editing while a run is going, and a crash or Ctrl-C can't leave a
+bug in your code. The sandbox:
 
-This means editing one file in a 20-file project only regenerates mutants for that one file. Each kept patch is also verified with `git apply --check` to catch edge cases where the diff context no longer matches.
+- is a copy of your *working tree*: tracked files, untracked non-ignored files and submodules,
+  uncommitted edits included,
+- persists between runs and only re-copies changed files, so C++ build dirs stay warm and
+  rebuilds are incremental,
+- links dependency dirs instead of copying them. `node_modules` is rebuilt as a dir of links,
+  so workspace packages resolve to the sandbox copy. `.venv` is linked, and `PYTHONPATH` puts
+  the sandbox's sources first,
+- repairs itself if a run died with a mutant applied.
 
-Use `regen="true"` to force full regeneration regardless of hashes.
+Each mutant runs in its own process group. On timeout the whole group is killed, so there are
+no orphaned test processes.
 
-## Why AI-Powered?
+### Statuses and score
 
-Traditional mutation testing tools (Stryker, PIT, mutmut) work by applying mechanical AST transformations — every `+` becomes `-`, every `<` becomes `<=`, etc. This creates problems:
+| Status | Meaning | Score |
+|---|---|---|
+| `killed` | a test failed | detected |
+| `timeout` | tests hung (e.g. infinite loop, deadlock) | detected |
+| `survived` | all tests passed | missed |
+| `compile_error` | the build failed, or Go `[build failed]` / TS `error TSxxxx` | excluded |
+| `equivalent` | Claude judged no input can distinguish it | excluded |
+| `skipped` / `error` | the mutant could not be applied, or the runner failed | excluded |
 
-| Problem | Traditional Tools | MutantX |
-|---------|------------------|---------|
-| **Equivalent mutants** | 4–39% of mutants don't change behavior, wasting test runs and requiring manual review | AI understands semantics and avoids generating mutations with identical behavior |
-| **Trivial mutants** | Many mutations cause compile errors or are obviously caught | AI generates mutations that compile and represent realistic bugs |
-| **Blind targeting** | Mutates everything including boilerplate, config, and dead code | AI focuses on business logic, control flow, and high-value code paths |
-| **No context** | Each mutation is a mechanical substitution | AI generates domain-aware bugs (e.g., swapping latitude/longitude, off-by-one in pagination) |
-| **Volume** | Thousands of mutants, most uninteresting | Fewer, higher-quality mutants that reveal real test gaps |
-| **Actionable output** | "Mutant survived at line 42" | "This mutation bypasses the auth check — here's a test to add" |
+Score = (killed + timeout) / (killed + timeout + survived).
 
-## Supported Languages
+The baseline must pass, and must actually run tests. A command that runs zero tests is
+rejected, because every mutant would "survive". If every mutant survives anyway, the report
+warns that the tests are probably not running the sandbox copy.
 
-MutantX is language-agnostic. It works with any language that has:
-1. A file-based project indicator (package.json, pyproject.toml, etc.)
-2. A test command that returns exit code 0 on success
+### Storage and caching
 
-Out-of-the-box auto-detection covers JavaScript, TypeScript, Python, Rust, Go, Java, C#, Elixir, and Ruby. For other languages, pass `files` and `test-cmd` explicitly.
+Everything lives in `$MUTANTX_HOME` (default `~/.mutantx`). Nothing is written to your repo.
+
+```
+~/.mutantx/repos/<name>-<id>/            one per repository (keyed by origin URL, else path)
+  config.json                            saved commands and patterns
+  annotations.json                       Claude's survivor analyses (gap / equivalent)
+  mutants/<file>/<content-sha>.json      mutants for one version of one file
+  checkouts/<dir>-<id>/                  one per clone / worktree on disk
+    plan.json results.json progress.json report.md
+    sandbox-0/ sandbox-1/ ...
+    runs/<timestamp>/report.md
+```
+
+- **Mutants are keyed by file content.** Editing a file generates new mutants for it alone.
+  Switching branches back and forth reuses both versions' mutants. Clones of the same remote
+  share them.
+- **Results are keyed by a fingerprint of the whole tree plus the commands.** Change anything
+  (add a test, say) and mutants are re-tested; nothing stale is reported. With
+  `retest=survivors`, earlier kills are kept and only survivors run again.
+- Runs are resumable: results are saved after every mutant.
+- `runner.py gc [--days 30] [--sandboxes]` prunes old file versions, runs, checkouts that no
+  longer exist and, optionally, sandboxes.
+
+## Language support
+
+Each language has a guide that Claude reads before generating mutants. The guides cover
+realistic bug patterns, how to avoid compile errors, and toolchain traps:
+[TypeScript](skills/mutate/languages/typescript.md), [Python](skills/mutate/languages/python.md),
+[Go](skills/mutate/languages/go.md), [C/C++](skills/mutate/languages/cpp.md).
+
+| Language | Detected test command | Quick pass | Compile errors detected by |
+|---|---|---|---|
+| TypeScript/JS | `vitest run --bail=1` / `jest --ci --bail` / `npm test` / `node --test` (pnpm, yarn, bun aware) | `vitest related {file}` / `jest --findRelatedTests {file}` | `error TSxxxx` in output |
+| Python | `.venv/bin/python -m pytest -x -q` (unittest fallback) | none | in-process `compile()` at `add` time |
+| Go | `go test -failfast ./...` (from the `go.mod` dir) | `go test ./{dir}` (the mutant's package) | `[build failed]` in output |
+| C/C++ | CMake: configure once, `cmake --build`, `ctest --stop-on-failure`; Meson, Bazel, Make | none | separate build step |
+
+## Using it in CI
+
+The runner is a plain CLI and works without Claude once mutants exist. Cached mutants can be
+re-tested in CI, for example on a schedule:
+
+```bash
+python3 skills/mutate/runner.py plan
+python3 skills/mutate/runner.py run --jobs 4
+python3 skills/mutate/runner.py report --fail-under 70
+```
+
+Set `MUTANTX_HOME` to a cached directory so mutants persist between CI runs.
 
 ## Limitations
 
-- **LLM token cost**: Mutant generation uses LLM calls. Cached patches avoid repeat costs, but the initial generation on a large codebase can be significant. Use the `files` argument to scope down.
-- **Sequential testing**: Mutants are tested one at a time (apply → test → revert). This is inherently serial to avoid interference between mutations.
-- **Test suite speed**: If your tests take minutes to run, testing 50 mutants takes hours. Target specific modules and keep `count` low for slow test suites.
-- **Git dependency**: Requires a git repository for clean patch application and reversion.
+- **Cost:** generating mutants uses LLM tokens, once per file version. Running them costs
+  nothing. Scope with `files=` or `since=`.
+- **Time:** each mutant runs the tests, so a slow suite multiplies. Use a `quick-cmd`, a narrower
+  `test-cmd`, and `jobs=N`.
+- **Flaky tests** inflate the score: a flaky failure counts as a kill.
+- **Absolute paths:** tests that hard-code the checkout's absolute path, or Go `replace`
+  directives pointing outside the repo, see the real code instead of the sandbox.
+- macOS and Linux only (uses `fcntl` and process groups).
+
+## Development
+
+```bash
+python3 -m pytest tests -q   # end-to-end tests: Python, TS (node --test), Go, C++ (CMake); skips missing toolchains
+```
 
 ## License
 

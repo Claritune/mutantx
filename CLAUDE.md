@@ -1,30 +1,32 @@
 # MutantX
 
-AI-powered mutation testing skill for Claude Code. Language-agnostic.
+AI-powered mutation testing, shipped as a global Claude Code skill (`/mutate`).
 
-## What it does
+## Layout
 
-`/mutate` generates realistic code mutations (bugs), runs the project's test suite against each one, and reports a mutation score showing how well the tests catch injected faults.
+- `skills/mutate/SKILL.md`: the skill. Claude generates mutants and analyses survivors.
+- `skills/mutate/runner.py`: everything mechanical (plan, add, run, report, annotate, config,
+  where, gc). Stdlib only, Python ≥ 3.8, JSON on stdout.
+- `skills/mutate/languages/*.md`: per-language mutation guides, loaded on demand.
+- `install.sh`: symlinks `skills/mutate` into `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/`.
+- `tests/test_runner.py`: end-to-end tests that build throwaway repos per language.
 
-## Usage
+## Invariants (don't break these)
 
+- The runner never writes to the user's repository. Mutants run in sandbox copies under
+  `$MUTANTX_HOME` (default `~/.mutantx`).
+- Claude never writes diffs. It sends `original`/`replacement` text and the runner builds
+  patches.
+- Mutant sets are keyed by (file path, file content hash). Results are keyed by a fingerprint
+  of the whole tree plus the commands.
+- `compile_error`, `equivalent`, `skipped` and `error` are excluded from the score.
+- A mutant or restore write must land in a later second than the last build finished
+  (whole-second mtime build tools).
+
+## Testing
+
+```bash
+python3 -m pytest tests -q
 ```
-/mutate                              # auto-detect everything
-/mutate files="src/**/*.ts"          # target specific files
-/mutate test-cmd="pytest -x"        # override test command
-/mutate regen="true"                 # force regenerate cached mutants
-/mutate count="10"                   # more mutants per file
-```
 
-## How it works
-
-1. Detects the project language, test command, and source files
-2. Generates mutants as unified diff patches in `.mutants/patches/`
-3. Applies each patch, runs tests, reverts — recording killed/survived
-4. Produces a mutation score report at `.mutants/report.md`
-
-Cached mutants in `.mutants/` are reused across runs until code changes or `regen="true"` is passed.
-
-## Installing globally
-
-Copy `.claude/skills/mutate/` to `~/.claude/skills/mutate/` to make `/mutate` available in all projects.
+Tests create repos in pytest's tmp dir. Never build fixtures inside this repository.
