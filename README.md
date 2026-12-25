@@ -59,6 +59,7 @@ In any repository, inside Claude Code. Asking "how good are my tests?" also work
 /mutantx:mutate jobs=4                            # parallel sandboxes
 /mutantx:mutate retest=survivors                  # after adding tests: re-check only the survivors
 /mutantx:mutate regen=true                        # throw away cached mutants for the selected files
+/mutantx:mutate capture=true                      # test a bug you wrote yourself (see below)
 ```
 
 On the first run in a repo, Claude shows the detected commands and asks once. They are saved
@@ -79,6 +80,14 @@ per repo, so later runs need no arguments.
 | `retest` | `changed` (default), `survivors`, `all` |
 | `timeout` | fixed seconds per test run (default: 2× baseline + 10s) |
 | `fail-under` | report exits non-zero below this score (for CI) |
+| `capture` | store your uncommitted edit as a hand-written mutant |
+
+### Hand-written mutants
+
+To check whether the tests would catch a specific bug, write it into the file (don't commit),
+then run `/mutantx:mutate capture=true`. The edit is stored as a mutant of the unedited file;
+revert it afterwards (`git restore <file>`) and the next run tests it with the generated
+mutants. `regen=true` keeps hand-written mutants.
 
 ## How it works
 
@@ -117,14 +126,15 @@ no orphaned test processes.
 
 | Status | Meaning | Score |
 |---|---|---|
-| `killed` | a test failed | detected |
+| `killed` | a test failed (flagged `crashed` if the test process segfaulted, hit a sanitizer or panicked; C `assert()` aborts are plain kills) | detected |
 | `timeout` | tests hung (e.g. infinite loop, deadlock) | detected |
 | `survived` | all tests passed | missed |
 | `compile_error` | the build failed, or Go `[build failed]` / TS `error TSxxxx` | excluded |
 | `equivalent` | Claude judged no input can distinguish it | excluded |
 | `skipped` / `error` | the mutant could not be applied, or the runner failed | excluded |
 
-Score = (killed + timeout) / (killed + timeout + survived).
+Score = (killed + timeout) / (killed + timeout + survived). The report shows how many
+mutants were scored, and calls a score from fewer than 10 a sample.
 
 The baseline must pass, and must actually run tests. A command that runs zero tests is
 rejected, because every mutant would "survive". If every mutant survives anyway, the report
@@ -193,12 +203,20 @@ Set `MUTANTX_HOME` to a cached directory so mutants persist between CI runs.
   directives pointing outside the repo, see the real code instead of the sandbox.
 - macOS and Linux only (uses `fcntl` and process groups).
 
+## Try it on the demos
+
+`demos/python` and `demos/cpp` are small calculators whose tests have deliberate gaps. See
+[TUTORIAL.md](TUTORIAL.md) for a walkthrough and [DEMO.md](DEMO.md) for a live-demo script.
+[simple_demo.txt](simple_demo.txt) is a single prompt that imitates MutantX with no install.
+
 ## Development
 
 ```bash
-python3 -m pytest tests -q   # end-to-end tests: Python, TS (node --test), Go, C++ (CMake); skips missing toolchains
+python3 -m pytest tests -q   # end-to-end tests: Python, TS (node --test), Go, C++ (CMake, Make demo); skips missing toolchains
 ```
+
+Open work is in [ROADMAP.md](ROADMAP.md). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).

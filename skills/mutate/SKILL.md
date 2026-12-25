@@ -49,6 +49,7 @@ repository root (any directory inside the repo works).
 | `retest=survivors` | `run --retest survivors` | after a change, re-test only survivors, not kills |
 | `timeout=N` | `run --timeout N` | fixed seconds per test run |
 | `fail-under=70` | `report --fail-under 70` | exit non-zero below this score (CI) |
+| `capture=true` | `capture [files]` | store the user's uncommitted edit as a hand-written mutant (see below) |
 
 Any value `none` (e.g. `quick-cmd=none`) disables a detected command.
 
@@ -232,9 +233,30 @@ Biggest gaps:
   - src/auth/session.ts:88: an expired token is accepted (expiry check can be inverted)
 ```
 
+Always give the number of scored mutants next to the score. With fewer than 10, call it a
+sample, not a verdict. If `summary.crashed` is non-zero, say so: a crash stops the test run
+early, so later failures went unseen, and it often points at an unsafe test helper.
+
 Interpretation: 80% or more is strong; 60–80% means real gaps; under 60% means many realistic
 bugs would go unnoticed. Then offer to add the suggested tests to the repo. Don't write them
 unasked. After tests are added, `/mutantx:mutate retest=survivors` confirms the gaps are closed.
+
+## Hand-written mutants
+
+When the user wants to test a specific bug of their own ("would my tests catch this?"), they
+edit the file to put the bug in, without committing, and you run:
+
+```bash
+python3 "$R" capture [file ...] [-d "what the bug is"]
+```
+
+Each edited tracked file becomes one mutant of its staged (else committed) content, with
+`origin: manual`. The runner does not revert the edit. Tell the user to revert it (the output
+gives the `git restore` command), or offer to run it, and ask first: it discards their edit. If the
+output has a `hint`, the file is not in the current plan: re-plan with `--files` before `run`.
+Hand-written mutants are tested and reported like generated ones, and `regen=true` keeps them.
+A file with only hand-written mutants shows as `manual-only` in the plan and still needs
+generated mutants, unless the user only wants their own.
 
 ## Other commands
 
@@ -254,6 +276,8 @@ unasked. After tests are added, `/mutantx:mutate retest=survivors` confirms the 
   guide.
 - **Many `compile_error`s:** the mutants are not type-correct. Follow the language guide, and
   prefer value and condition changes over structural ones.
+- **`crashed` on killed mutants:** the mutant made the test process crash (segfault, sanitizer,
+  Go panic). It still counts as killed. C `assert()` aborts are ordinary kills, not crashes.
 - **Flaky tests:** a flaky failure marks a mutant as killed and inflates the score. Suggest
   narrowing `test-cmd` to the deterministic suites.
 - **Old `.mutants/` directory in the repo:** it came from an earlier version and is no longer

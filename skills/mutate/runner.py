@@ -108,6 +108,21 @@ COMPLEXITY_RE = re.compile(
 NO_TESTS_RE = re.compile(r"\bRan 0 tests\b|no tests ran|collected 0 items|No tests found|"
                          r"No test files found|^# tests 0$|\b0 passing\b|No tests were found", re.M | re.I)
 
+# A test process killed by one of these signals crashed rather than failing an assertion.
+# The shell reports it as 128+N, or Python as -N when the shell execs the command.
+CRASH_SIGNALS = {getattr(signal, n) for n in ("SIGSEGV", "SIGABRT", "SIGBUS", "SIGFPE", "SIGILL",
+                                              "SIGKILL", "SIGTRAP") if hasattr(signal, n)}
+# Crash reports from runners that catch the signal and exit normally (CTest, sanitizers, Go).
+CRASH_OUTPUT_RE = re.compile(
+    r"Segmentation fault|SegFault|Bus error|Abort trap|core dumped|Illegal instruction"
+    r"|Floating point exception|Subprocess aborted|AddressSanitizer|UndefinedBehaviorSanitizer"
+    r"|Fatal Python error|^panic: ", re.M)
+HARD_CRASH_RE = re.compile(
+    r"Segmentation fault|SegFault|Bus error|Illegal instruction|Floating point exception"
+    r"|AddressSanitizer|UndefinedBehaviorSanitizer|Fatal Python error|^panic: runtime error", re.M)
+# C assert() failure messages (BSD/macOS libc, glibc): an assertion, even though it aborts.
+ASSERT_ABORT_RE = re.compile(r"Assertion failed|Assertion `.*' failed")
+
 # Ignored dependency dirs that tests need but that are not in git.
 LINK_DIR_NAMES = {"node_modules", ".venv", "venv"}
 
@@ -634,8 +649,14 @@ def cmd_plan(args):
         h = state[rel]
         mset = _load_set(repo, rel, h)
         if args.regen and mset:
-            repo.mutant_set_path(rel, h).unlink()
-            mset = None
+            manual = [m for m in mset["mutants"] if m.get("origin") == "manual"]
+            if manual:   # hand-written mutants survive a regeneration
+                mset.update(mutants=manual, scope="manual", updated=_now())
+                mset.pop("none_reason", None)
+                _write_json(repo.mutant_set_path(rel, h), mset)
+            else:
+                repo.mutant_set_path(rel, h).unlink()
+                mset = None
         want_full = changed is None or changed.get(rel) == "all"
         n = len(mset["mutants"]) if mset else 0
         if mset is None:
@@ -643,6 +664,8 @@ def cmd_plan(args):
             st = "changed" if older.exists() and any(older.glob("*.json")) else "new"
         elif mset.get("none_reason") and n == 0:
             st = "nothing-to-mutate"
+        elif mset.get("scope") == "manual":
+            st = "manual-only"
         elif want_full and mset.get("scope") == "changed":
             st = "partial"
         else:
@@ -697,7 +720,7 @@ def cmd_plan(args):
                                             "count", "jobs", "timeout")},
         "config_source": source, "config_saved": repo.config_path.exists(),
         "since": args.since, "files": entries,
-        "needs_generation": [e["path"] for e in entries if e["state"] in ("new", "changed", "partial")],
+        "needs_generation": [e["path"] for e in entries if e["state"] in ("new", "changed", "partial", "manual-only")],
         "cached_mutants": sum(e["mutants"] for e in entries),
         "skipped_generated": skipped_generated[:20], "skipped_no_logic": skipped_trivial[:20], "dropped_files": dropped[:50],
         "warnings": warnings,
@@ -736,7 +759,7 @@ def _mutant_id(rel, file_hash, offset, original, replacement):
     return _sha(f"{rel}\0{file_hash}\0{offset}\0{original}\0{replacement}")[:10]
 
 
-def _validate_one(rel, text, starts, m, lang):
+def _validate_one(rel, text, starts, m, lang, max_lines=MAX_ORIGINAL_LINES):
     orig, repl = m.get("original"), m.get("replacement")
     if not isinstance(orig, str) or not orig.strip():
         return None, "missing 'original' (exact text to replace)"
@@ -746,8 +769,8 @@ def _validate_one(rel, text, starts, m, lang):
         return None, "replacement is identical to original"
     if re.sub(r"\s+", "", orig) == re.sub(r"\s+", "", repl) and lang != "python":
         return None, "whitespace-only change"
-    if orig.count("\n") >= MAX_ORIGINAL_LINES:
-        return None, f"'original' spans more than {MAX_ORIGINAL_LINES} lines; mutate one small spot"
+    if max_lines and orig.count("\n") >= max_lines:
+        return None, f"'original' spans more than {max_lines} lines; mutate one small spot"
     hits, i = [], text.find(orig)
     while i != -1:
         hits.append(i)
@@ -793,12 +816,12 @@ def cmd_add(args):
         if not rel or not p.is_file():
             results.append({"file": rel, "error": "file not found"})
             continue
-        text = p.read_text()
+        text = p.read_bytes().decode(errors="surrogateescape")   # no newline translation: offsets must match apply()
         file_hash = _hash_file(p)
         path = repo.mutant_set_path(rel, file_hash)
         mset = _read_json(path) or {"file": rel, "file_hash": file_hash, "created": _now(),
                                     "scope": "full", "mutants": []}
-        if block.get("scope") == "changed" and not mset["mutants"]:
+        if block.get("scope") == "changed" and (not mset["mutants"] or mset["scope"] == "manual"):
             mset["scope"] = "changed"
         elif block.get("scope", "full") == "full":
             mset["scope"] = "full"
@@ -835,6 +858,93 @@ def cmd_add(args):
     _out({"results": results,
           "accepted": sum(len(r.get("accepted", [])) for r in results),
           "rejected": sum(len(r.get("rejected", [])) for r in results)})
+
+
+# ─── capture ─────────────────────────────────────────────────────────────────
+
+def _edit_as_mutant(before, after):
+    """The smallest block of whole lines that turns `before` into `after`: (original, replacement, line)."""
+    a, b = before.splitlines(keepends=True), after.splitlines(keepends=True)
+    ops = [op for op in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if op[0] != "equal"]
+    if not ops:
+        return None
+    i1, j1 = ops[0][1], ops[0][3]
+    i2, j2 = ops[-1][2], ops[-1][4]
+    if i1 == i2:   # pure insertion: anchor on a neighbouring line so 'original' is not empty
+        if i1 > 0:
+            i1, j1 = i1 - 1, j1 - 1
+        else:
+            i2, j2 = i2 + 1, j2 + 1
+    return "".join(a[i1:i2]), "".join(b[j1:j2]), i1 + 1
+
+
+def cmd_capture(args):
+    """Store uncommitted edits to tracked files as hand-written mutants of the unedited files.
+
+    The working-tree file is the mutant; the staged (else committed) content is the original.
+    The runner never writes to the repo, so the user reverts the edit afterwards.
+    """
+    repo = Repo()
+    if args.files:
+        files = [os.path.relpath(os.path.abspath(f), repo.root) for f in args.files]
+    else:
+        files = [f for f in _git(["diff", "--name-only"], repo.root).split("\n") if f]
+    if not files:
+        raise Fail("No uncommitted edits to tracked files. Edit a file to put the bug in, then capture.")
+    plan = _read_json(repo.checkout / "plan.json", {}) or {}
+    results = []
+    for rel in files:
+        p = repo.root / rel
+        shown = subprocess.run(["git", "show", f":{rel}"], cwd=repo.root, capture_output=True)
+        if shown.returncode != 0:
+            results.append({"file": rel, "error": "not a tracked file"})
+            continue
+        before = shown.stdout.decode(errors="surrogateescape")
+        if not p.is_file():
+            results.append({"file": rel, "error": "file not found in the working tree"})
+            continue
+        after = p.read_bytes().decode(errors="surrogateescape")
+        edit = _edit_as_mutant(before, after)
+        if not edit:
+            results.append({"file": rel, "error": "no uncommitted edit"})
+            continue
+        orig, repl, line = edit
+        text = before
+        file_hash = _sha(shown.stdout)
+        lang = _lang_of(rel)
+        m = {"original": orig, "replacement": repl, "line": line}
+        res, err = _validate_one(rel, text, _line_starts(text), m, lang, max_lines=None)
+        if err:
+            results.append({"file": rel, "line": line, "error": err})
+            continue
+        offset, mutated = res
+        path = repo.mutant_set_path(rel, file_hash)
+        mset = _read_json(path) or {"file": rel, "file_hash": file_hash, "created": _now(),
+                                    "scope": "manual", "mutants": []}
+        mid = _mutant_id(rel, file_hash, offset, orig, repl)
+        if any(x["id"] == mid for x in mset["mutants"]):
+            results.append({"file": rel, "line": line, "id": mid, "error": "already captured"})
+            continue
+        starts = _line_starts(text)
+        mset["mutants"].append({
+            "id": mid, "line": line, "end_line": _line_at(starts, offset + len(orig)), "offset": offset,
+            "original": orig, "replacement": repl, "category": args.category, "origin": "manual",
+            "description": args.description or f"Manual mutation at {rel}:{line}",
+            "patch": _make_patch(rel, text, mutated), "created": _now(),
+        })
+        mset["updated"] = _now()
+        _write_json(path, mset)
+        results.append({"file": rel, "line": line, "id": mid, "in_plan": rel in plan.get("files", [])})
+    captured = [r for r in results if "id" in r and "error" not in r]
+    out = {"results": results, "captured": len(captured)}
+    if captured:
+        out["next"] = ("Revert your edits (e.g. `git restore " + " ".join(sorted({r["file"] for r in captured}))
+                       + "`) before `run`: the mutants apply to the unedited content.")
+        missing = sorted({r["file"] for r in captured if not r["in_plan"]})
+        if missing:
+            out["hint"] = ("Not in the current plan, so `run` will skip them: re-plan with --files "
+                           + ",".join(missing))
+    _out(out)
 
 
 # ─── sandbox ─────────────────────────────────────────────────────────────────
@@ -968,6 +1078,25 @@ class Sandbox:
 
 # ─── run ─────────────────────────────────────────────────────────────────────
 
+def crash_signal(code, out):
+    """Why a failing test run counts as a crash, or None for an ordinary failure.
+
+    A crash stops the test binary early, so later failures go unseen. C assert() aborts are
+    ordinary assertion failures unless something harder than the abort also happened.
+    """
+    sig = -code if code is not None and code < 0 else code - 128 if code is not None and code > 128 else None
+    if sig not in CRASH_SIGNALS and not CRASH_OUTPUT_RE.search(out):
+        return None
+    hard = HARD_CRASH_RE.search(out)
+    if sig in (None, getattr(signal, "SIGABRT", 6)) and not hard and ASSERT_ABORT_RE.search(out):
+        return None
+    if hard:   # the runtime's own report says more than the signal
+        return hard.group(0).strip().rstrip(":")
+    if sig in CRASH_SIGNALS:
+        return signal.Signals(sig).name
+    return CRASH_OUTPUT_RE.search(out).group(0).strip().rstrip(":")
+
+
 class Runner:
     def __init__(self, repo, cfg):
         self.repo = repo
@@ -1058,9 +1187,17 @@ class Runner:
         res["test"] = dur
         return res
 
-    def classify_failure(self, out):
+    def classify_failure(self, code, out, stage):
+        """Result fields for a failing test command: killed (maybe crashed) or compile_error."""
+        out = out or ""
         pat = LANGS.get(self.cfg["language"], {}).get("compile_error")
-        return "compile_error" if pat and re.search(pat, out or "") else "killed"
+        if pat and re.search(pat, out):
+            return {"status": "compile_error", "stage": stage, "output": _tail(out, 20)}
+        res = {"status": "killed", "stage": stage, "output": _tail(out, 20)}
+        crash = crash_signal(code, out)
+        if crash:
+            res["crashed"] = crash
+        return res
 
     def quick_cmd_for(self, rel):
         q = self.cfg.get("quick_cmd")
@@ -1091,12 +1228,12 @@ class Runner:
                 if code is None:
                     return {"status": "timeout", "stage": "quick", "output": _tail(out, 15)}
                 if code != 0:
-                    return {"status": self.classify_failure(out), "stage": "quick", "output": _tail(out, 20)}
+                    return self.classify_failure(code, out, "quick")
             code, out, _ = self.sh(self.cfg["test_cmd"], sandbox, timeouts["test"])
             if code is None:
                 return {"status": "timeout", "stage": "test", "output": _tail(out, 15)}
             if code != 0:
-                return {"status": self.classify_failure(out), "stage": "test", "output": _tail(out, 20)}
+                return self.classify_failure(code, out, "test")
             return {"status": "survived", "output": _tail(out, 8)}
         finally:
             sandbox.restore(rel, original)
@@ -1267,6 +1404,7 @@ def _summary(repo, plan, mutants, results, fp, note=None):
     ann = _read_json(repo.store / "annotations.json", {}) or {}
     counts = {"killed": 0, "survived": 0, "timeout": 0, "compile_error": 0, "skipped": 0, "error": 0,
               "equivalent": 0, "not_run": 0}
+    crashed = 0
     for m in mutants:
         if (ann.get(m["id"]) or {}).get("verdict") == "equivalent":
             counts["equivalent"] += 1
@@ -1276,11 +1414,16 @@ def _summary(repo, plan, mutants, results, fp, note=None):
             counts["not_run"] += 1
         else:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
+            crashed += bool(r["status"] == "killed" and r.get("crashed"))
     detected = counts["killed"] + counts["timeout"]
     testable = detected + counts["survived"]
-    out = {"total": len(mutants), **counts,
+    out = {"total": len(mutants), **counts, "crashed": crashed, "scored": testable,
            "score": round(detected / testable, 4) if testable else None,
            "score_pct": f"{detected / testable * 100:.1f}%" if testable else "n/a"}
+    if crashed:
+        out["note_crashed"] = (f"{crashed} killed mutant(s) crashed the test process, which stops the run "
+                               "early, so later failures went unseen. A crash often points at an unsafe "
+                               "test helper (e.g. indexing an empty container after a non-fatal check).")
     if note:
         out["note"] = note
     if testable >= 4 and counts["survived"] == testable:
@@ -1340,10 +1483,13 @@ def _render(repo, plan, mutants, results, fp, summary, ann, recs):
     if plan.get("since"):
         L.append(f"- **Scope:** lines changed since `{plan['since']}`")
     L += ["", "## Summary", "", "| Metric | Value |", "|---|---|"]
-    for k in ("total", "killed", "timeout", "survived", "equivalent", "compile_error", "skipped", "error", "not_run"):
+    for k in ("total", "killed", "crashed", "timeout", "survived", "equivalent", "compile_error", "skipped",
+              "error", "not_run"):
         if summary.get(k):
-            L.append(f"| {k.replace('_', ' ').capitalize()} | {summary[k]} |")
-    L.append(f"| **Mutation score** | **{summary['score_pct']}** |")
+            label = "Crashed (counted in killed)" if k == "crashed" else k.replace('_', ' ').capitalize()
+            L.append(f"| {label} | {summary[k]} |")
+    n = summary.get("scored") or 0
+    L.append(f"| **Mutation score** | **{summary['score_pct']}**" + (f" of {n} scored |" if n else " |"))
     L.append("")
     L.append("Score = (killed + timeout) / (killed + timeout + survived). Compile errors, "
              "equivalent and skipped mutants are not counted.")
@@ -1353,8 +1499,10 @@ def _render(repo, plan, mutants, results, fp, summary, ann, recs):
         verdict = ("Strong: the tests catch most injected bugs." if s >= 0.8 else
                    "Moderate: there are meaningful gaps." if s >= 0.6 else
                    "Weak: many realistic bugs would go unnoticed.")
+        if n < 10:
+            verdict += f" Only {n} mutant(s) were scored, so treat this as a sample, not a verdict."
         L += [f"> {verdict}", ""]
-    for w in ("warning", "warning_compile"):
+    for w in ("warning", "warning_compile", "note_crashed"):
         if summary.get(w):
             L += [f"> ⚠️ {summary[w]}", ""]
 
@@ -1399,8 +1547,9 @@ def _render(repo, plan, mutants, results, fp, summary, ann, recs):
             continue
         L += [f"## {title}", "", "| ID | Location | Category | Description |", "|---|---|---|---|"]
         for m in sorted(ms, key=lambda m: (m["file"], m["line"])):
+            crash = (results.get(m["id"]) or {}).get("crashed") if st == "killed" else None
             L.append(f"| `{m['id']}` | `{m['file']}:{m['line']}` | {m['category']} | "
-                     f"{m['description'].replace('|', '/')} |")
+                     f"{m['description'].replace('|', '/')}{f' **(crashed: {crash})**' if crash else ''} |")
         L.append("")
     return "\n".join(L)
 
@@ -1555,6 +1704,10 @@ def main():
     p.add_argument("--save", action="store_true", help="save the resolved config for this repo")
 
     sub.add_parser("add", help="store mutations given as JSON on stdin")
+    p = sub.add_parser("capture", help="store uncommitted edits as hand-written mutants")
+    p.add_argument("files", nargs="*", help="files to capture (default: every edited tracked file)")
+    p.add_argument("--description", "-d")
+    p.add_argument("--category", default="manual")
 
     p = sub.add_parser("run", help="test mutants in the sandbox")
     p.add_argument("--jobs", type=int, help="parallel sandboxes (default 1)")
@@ -1586,7 +1739,7 @@ def main():
     args = ap.parse_args()
     handlers = {"plan": cmd_plan, "add": cmd_add, "run": cmd_run, "status": cmd_status,
                 "report": cmd_report, "annotate": cmd_annotate, "config": cmd_config,
-                "where": cmd_where, "gc": cmd_gc}
+                "where": cmd_where, "gc": cmd_gc, "capture": cmd_capture}
     try:
         handlers[args.command](args)
     except Fail as e:

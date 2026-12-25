@@ -432,3 +432,107 @@ def test_parallel_jobs_and_retest_survivors(tmp_path, home):
     assert s2["killed"] == 3 and s2["survived"] == 2 and s2["not_run"] == 0, s2
     prog = json.loads((Path(run(repo, "where")["checkout"]) / "progress.json").read_text())
     assert prog["total"] == 2
+
+
+# ─── Crash classification ────────────────────────────────────────────────────
+
+def _runner_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("mx_runner", RUNNER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("code,out,expected", [
+    (1, "FAILED test_add - assert 4 == 5", None),                                  # ordinary failure
+    (139, "", "SIGSEGV"),                                                         # shell: 128 + 11
+    (-11, "", "SIGSEGV"),                                                         # exec'd directly
+    (134, "test_runner: test.cpp:14: Assertion failed: (approx(x, 5))", None),    # assert() abort
+    (2, "Assertion `x == 5' failed.\nmake: *** [test] Abort trap: 6", None),      # glibc assert via make
+    (134, "Assertion failed: (p)\nAddressSanitizer: heap-buffer-overflow", "AddressSanitizer"),
+    (8, "1/1 Test #1: calc ....***Exception: SegFault  0.01 sec", "SegFault"),     # CTest
+    (2, "make: *** [test] Segmentation fault: 11", "Segmentation fault"),
+    (1, "panic: runtime error: invalid memory address or nil pointer dereference", "panic: runtime error"),
+    (1, "--- FAIL: TestX (0.00s)\n    x_test.go:9: got 1", None),
+])
+def test_crash_classification(code, out, expected):
+    assert _runner_module().crash_signal(code, out) == expected
+
+
+# ─── Demo projects (demos/) as fixtures ──────────────────────────────────────
+
+DEMOS = Path(__file__).resolve().parents[1] / "demos"
+
+
+def demo_repo(tmp_path, name):
+    files = {str(p.relative_to(DEMOS / name)): p.read_text()
+             for p in (DEMOS / name).rglob("*") if p.is_file() and p.suffix != ".o" and p.name != "test_runner"}
+    root = tmp_path / name
+    root.mkdir()
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    return make_repo(root, {})
+
+
+@pytest.mark.skipif(not (shutil.which("make") and shutil.which("c++")), reason="make or c++ not installed")
+def test_demo_cpp_asserts_are_kills_and_crashes_are_flagged(tmp_path, home):
+    repo = demo_repo(tmp_path, "cpp")
+    plan = run(repo, "plan", "--files", "calculator.cpp", "--test-cmd", "make test")
+    assert plan["language"] == "cpp"
+    muts = [
+        {"original": "return a + b;", "replacement": "return a - b;", "description": "add subtracts"},
+        {"original": "return a * b;", "replacement": "return *(volatile double *)0;",
+         "description": "multiply dereferences null"},
+        {"original": "if (value < min_val)", "replacement": "if (value <= min_val)",
+         "description": "clamp lower boundary"},                  # clamp() has no tests
+    ]
+    a = add(repo, "calculator.cpp", muts)
+    assert a["accepted"] == 3, a
+    summary = run(repo, "run")
+    res = statuses(repo)
+    ids = a["results"][0]["accepted"]
+    add_res, crash_res, clamp_res = (res[i] for i in ids)
+    assert add_res["status"] == "killed" and "crashed" not in add_res, add_res   # assert() abort
+    assert crash_res["status"] == "killed" and crash_res.get("crashed"), crash_res
+    assert clamp_res["status"] == "survived"
+    assert summary["crashed"] == 1 and summary["scored"] == 3
+    report = Path(run(repo, "report")["report_path"]).read_text()
+    assert "Crashed (counted in killed)" in report and "(crashed:" in report
+    assert "of 3 scored" in report and "treat this as a sample" in report
+
+
+def test_demo_python_capture_manual_mutant(tmp_path, home):
+    repo = demo_repo(tmp_path, "python")
+    run(repo, "plan", "--files", "calculator.py")
+    calc = repo / "calculator.py"
+    original = calc.read_bytes()
+
+    # Hand-write a bug in the working tree, then capture it.
+    calc.write_text(original.decode().replace("return (value / total) * 100", "return (value / total) * 10"))
+    cap = run(repo, "capture", "-d", "percentage off by 10x")
+    assert cap["captured"] == 1, cap
+    assert "git restore calculator.py" in cap["next"]
+    assert calc.read_bytes() != original            # the runner never touches the checkout
+    assert run(repo, "capture")["results"][0]["error"] == "already captured"
+
+    subprocess.run(["git", "restore", "calculator.py"], cwd=repo, check=True)
+    plan = run(repo, "plan", "--files", "calculator.py")
+    assert plan["files"][0]["state"] == "manual-only"
+    assert "calculator.py" in plan["needs_generation"]
+
+    a = add(repo, "calculator.py", [{"original": "return a + b", "replacement": "return a - b",
+                                     "description": "add subtracts"}])
+    assert a["accepted"] == 1
+    assert run(repo, "plan", "--files", "calculator.py")["files"][0]["state"] == "cached"
+    run(repo, "run")
+    res = statuses(repo)
+    manual_id = cap["results"][0]["id"]
+    assert res[manual_id]["status"] == "survived"     # percentage() has no tests
+    assert res[a["results"][0]["accepted"][0]]["status"] == "killed"
+
+    # --regen drops generated mutants but keeps hand-written ones.
+    plan = run(repo, "plan", "--files", "calculator.py", "--regen")
+    assert plan["files"][0]["state"] == "manual-only" and plan["files"][0]["mutants"] == 1
+    assert calc.read_bytes() == original
