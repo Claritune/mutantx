@@ -396,13 +396,25 @@ def _has(root, *names):
     return any((root / n).exists() for n in names)
 
 
-def detect_commands(root, lang, files):
-    """Best-guess commands for one language. Paths are relative to `workdir`."""
+def detect_commands(root, lang, files, scope=None):
+    """Best-guess commands for one language. Paths are relative to `workdir`.
+
+    `scope` is the files the user selected: the project file (package.json, go.mod, ...) nearest
+    above them wins. Without it, the one nearest the repo root does.
+    """
     cfg = {"workdir": ".", "test_cmd": None, "quick_cmd": None, "build_cmd": None, "setup_cmd": None}
     notes = []
 
     def indicator_dir(name):
-        hits = sorted((f for f in files if Path(f).name == name), key=lambda f: f.count("/"))
+        hits = [f for f in files if Path(f).name == name]
+        if scope:
+            def covers(f):
+                d = str(Path(f).parent)
+                return d == "." or all(s.startswith(d + "/") for s in scope)
+            near = [f for f in hits if covers(f)]
+            if near:
+                return str(Path(max(near, key=lambda f: f.count("/"))).parent)
+        hits.sort(key=lambda f: f.count("/"))
         return str(Path(hits[0]).parent) if hits else None
 
     if lang == "typescript":
@@ -473,6 +485,11 @@ def detect_commands(root, lang, files):
             notes.append("go.work found at the repo root; tests run from the module dir " + wd)
 
     elif lang == "cpp":
+        root_build = ("CMakeLists.txt", "meson.build", "MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel", "Makefile")
+        if not _has(root, *root_build):   # e.g. a C++ project in a subfolder of a mixed repo
+            wd = next((d for d in map(indicator_dir, ("CMakeLists.txt", "meson.build", "Makefile")) if d), ".")
+            cfg["workdir"] = wd
+            root = root / wd
         launcher = ""
         if shutil.which("ccache"):
             launcher = " -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
@@ -497,7 +514,7 @@ def detect_commands(root, lang, files):
             cfg["build_cmd"] = "make -j"
             cfg["test_cmd"] = "make check" if re.search(r"^check:", mk, re.M) else "make test"
         else:
-            notes.append("No CMake/Meson/Bazel/Makefile at the repo root: set build-cmd and test-cmd.")
+            notes.append("No CMake/Meson/Bazel/Makefile found: set build-cmd and test-cmd.")
         if not shutil.which("ccache"):
             notes.append("Install ccache to speed up C/C++ rebuilds across mutants and sandboxes.")
 
@@ -538,11 +555,11 @@ def load_config(repo):
     return _read_json(repo.config_path, {}) or {}
 
 
-def resolve_config(repo, files, overrides):
+def resolve_config(repo, files, overrides, scope=None):
     saved = load_config(repo)
-    primary, counts = detect(repo, files)
+    primary, counts = detect(repo, scope or files)
     lang = overrides.get("language") or saved.get("language") or primary
-    detected, notes = detect_commands(repo.root, lang, files)
+    detected, notes = detect_commands(repo.root, lang, files, scope)
     cfg, source = {}, {}
     for k in CONFIG_KEYS:
         for origin, d in (("override", overrides), ("saved", saved), ("detected", detected)):
@@ -605,7 +622,10 @@ def cmd_plan(args):
         "files": args.files, "exclude": args.exclude, "count": args.count, "jobs": args.jobs,
         "timeout": args.timeout,
     }.items() if v not in (None, "")}
-    cfg, source, counts, notes = resolve_config(repo, all_files, overrides)
+    # With files= given, detect the language and commands from those files, not the whole repo.
+    pattern = overrides.get("files") or load_config(repo).get("files")
+    scope = [f for f in all_files if _matcher(_split(pattern))(f)] if pattern else []
+    cfg, source, counts, notes = resolve_config(repo, all_files, overrides, scope)
     lang = cfg["language"]
 
     include = _matcher(_split(cfg.get("files"))) if cfg.get("files") else None

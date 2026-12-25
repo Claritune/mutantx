@@ -536,3 +536,17 @@ def test_demo_python_capture_manual_mutant(tmp_path, home):
     plan = run(repo, "plan", "--files", "calculator.py", "--regen")
     assert plan["files"][0]["state"] == "manual-only" and plan["files"][0]["mutants"] == 1
     assert calc.read_bytes() == original
+
+
+def test_mixed_repo_detects_from_selected_files(tmp_path, home):
+    """files= picks the language and the nearest project folder above the selected files."""
+    files = {f"demos/{p.relative_to(DEMOS)}": p.read_text()
+             for p in DEMOS.rglob("*") if p.is_file() and p.suffix != ".o" and p.name != "test_runner"}
+    files["tools/pyproject.toml"] = '[project]\nname = "tools"\n'
+    files["tools/lint.py"] = "def ok(x):\n    return x > 0\n"
+    repo = make_repo(tmp_path / "mixed", files)
+    cpp = run(repo, "plan", "--files", "demos/cpp/calculator.cpp")
+    assert cpp["language"] == "cpp"
+    assert cpp["config"]["workdir"] == "demos/cpp" and cpp["config"]["test_cmd"] == "make test"
+    py = run(repo, "plan", "--files", "demos/python/*.py")
+    assert py["language"] == "python" and py["config"]["workdir"] == "demos/python"
