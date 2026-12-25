@@ -234,7 +234,7 @@ Biggest gaps:
 
 Interpretation: 80% or more is strong; 60–80% means real gaps; under 60% means many realistic
 bugs would go unnoticed. Then offer to add the suggested tests to the repo. Don't write them
-unasked. After tests are added, `/mutate retest=survivors` confirms the gaps are closed.
+unasked. After tests are added, `/mutantx:mutate retest=survivors` confirms the gaps are closed.
 
 ## Other commands
 

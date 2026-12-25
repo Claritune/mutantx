@@ -1,0 +1,9 @@
+{
+  "name": "mutantx",
+  "version": "2.0.0",
+  "description": "AI-powered mutation testing: Claude injects realistic bugs, a runner tests each one in an isolated sandbox, and you get a mutation score plus the tests your suite is missing. TypeScript, Python, Go, C/C++.",
+  "author": { "name": "bigromanov" },
+  "repository": "https://github.com/BigRomanov/mutantx",
+  "license": "MIT",
+  "keywords": ["mutation-testing", "testing", "test-quality", "typescript", "python", "go", "cpp"]
+}

@@ -25,28 +25,40 @@ it matters and writes the test.
 
 ## Install
 
-```bash
-git clone <this repo> ~/Code/mutantx
-~/Code/mutantx/install.sh      # symlinks skills/mutate into ${CLAUDE_CONFIG_DIR:-~/.claude}/skills/
+MutantX is a Claude Code plugin (`mutantx`) with one skill, run as `/mutantx:mutate`.
+
+**From the marketplace** (recommended for using it):
+
+```
+/plugin install mutantx --marketplace BigRomanov/mutantx
 ```
 
-The symlink means a `git pull` here updates the skill. Use `--copy` for a static copy,
-`--dir PATH` for another skills directory, and `--uninstall` to remove it.
+Updates arrive through `/plugin` when the version in `.claude-plugin/plugin.json` changes.
+
+**From a clone** (for developing MutantX):
+
+```bash
+git clone git@github.com:BigRomanov/mutantx.git ~/Code/mutantx
+~/Code/mutantx/install.sh      # links the repo as ${CLAUDE_CONFIG_DIR:-~/.claude}/skills/mutantx
+```
+
+Claude Code loads the clone as `mutantx@skills-dir`, and edits apply in the next session.
+`install.sh --uninstall` removes the link. Use one install method at a time.
 
 Requirements: Python ≥ 3.8 (stdlib only), git, and your project's own toolchain.
 
 ## Use
 
-In any repository, inside Claude Code:
+In any repository, inside Claude Code. Asking "how good are my tests?" also works:
 
 ```
-/mutate                                   # auto-detect everything
-/mutate since=main                        # only code changed on this branch (PR mode)
-/mutate files="src/billing/**/*.ts"       # target an area
-/mutate test-cmd=".venv/bin/python -m pytest tests/unit -x -q"
-/mutate jobs=4                            # parallel sandboxes
-/mutate retest=survivors                  # after adding tests: re-check only the survivors
-/mutate regen=true                        # throw away cached mutants for the selected files
+/mutantx:mutate                                   # auto-detect everything
+/mutantx:mutate since=main                        # only code changed on this branch (PR mode)
+/mutantx:mutate files="src/billing/**/*.ts"       # target an area
+/mutantx:mutate test-cmd=".venv/bin/python -m pytest tests/unit -x -q"
+/mutantx:mutate jobs=4                            # parallel sandboxes
+/mutantx:mutate retest=survivors                  # after adding tests: re-check only the survivors
+/mutantx:mutate regen=true                        # throw away cached mutants for the selected files
 ```
 
 On the first run in a repo, Claude shows the detected commands and asks once. They are saved

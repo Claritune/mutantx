@@ -1,6 +1,6 @@
 # MutantX
 
-AI-powered mutation testing, shipped as a global Claude Code skill (`/mutate`).
+AI-powered mutation testing, shipped as a Claude Code plugin (`mutantx`, skill `/mutantx:mutate`).
 
 ## Layout
 
@@ -8,7 +8,11 @@ AI-powered mutation testing, shipped as a global Claude Code skill (`/mutate`).
 - `skills/mutate/runner.py`: everything mechanical (plan, add, run, report, annotate, config,
   where, gc). Stdlib only, Python ≥ 3.8, JSON on stdout.
 - `skills/mutate/languages/*.md`: per-language mutation guides, loaded on demand.
-- `install.sh`: symlinks `skills/mutate` into `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/`.
+- `.claude-plugin/plugin.json`, `marketplace.json`: plugin manifest, and a marketplace listing this
+  repo as the plugin. Bump `version` to ship an update. Check with `claude plugin validate .`.
+- `install.sh`: dev install; links the repo as `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/mutantx`
+  (loads as `mutantx@skills-dir`).
+- `.claude/skills/mutate/`: the previous version, kept for reference. Not part of the plugin.
 - `tests/test_runner.py`: end-to-end tests that build throwaway repos per language.
 
 ## Invariants (don't break these)

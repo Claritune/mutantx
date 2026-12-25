@@ -1,0 +1,14 @@
+{
+  "name": "mutantx",
+  "description": "MutantX: AI-powered mutation testing for Claude Code.",
+  "owner": {
+    "name": "bigromanov"
+  },
+  "plugins": [
+    {
+      "name": "mutantx",
+      "source": "./",
+      "description": "AI-powered mutation testing for TypeScript, Python, Go and C/C++."
+    }
+  ]
+}
