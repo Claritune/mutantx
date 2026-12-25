@@ -30,7 +30,7 @@ MutantX is a Claude Code plugin (`mutantx`) with one skill, run as `/mutantx:mut
 **From the marketplace** (recommended for using it):
 
 ```
-/plugin install mutantx --marketplace BigRomanov/mutantx
+/plugin install mutantx --marketplace Claritune/mutantx
 ```
 
 Updates arrive through `/plugin` when the version in `.claude-plugin/plugin.json` changes.
@@ -38,7 +38,7 @@ Updates arrive through `/plugin` when the version in `.claude-plugin/plugin.json
 **From a clone** (for developing MutantX):
 
 ```bash
-git clone git@github.com:BigRomanov/mutantx.git ~/Code/mutantx
+git clone git@github.com:Claritune/mutantx.git ~/Code/mutantx
 ~/Code/mutantx/install.sh      # links the repo as ${CLAUDE_CONFIG_DIR:-~/.claude}/skills/mutantx
 ```
 

@@ -4,7 +4,7 @@
 # mutantx@skills-dir and the skill runs as /mutantx:mutate.
 #
 # To use MutantX without a clone, install it from the marketplace instead:
-#   /plugin install mutantx --marketplace BigRomanov/mutantx
+#   /plugin install mutantx --marketplace Claritune/mutantx
 #
 #   ./install.sh                 symlink this repo to ${CLAUDE_CONFIG_DIR:-~/.claude}/skills/mutantx
 #   ./install.sh --dir PATH      use PATH instead of the skills dir
