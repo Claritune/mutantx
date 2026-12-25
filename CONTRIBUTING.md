@@ -1,67 +1,51 @@
 # Contributing to MutantX
 
-Thanks for your interest in contributing to MutantX! This project is an AI-powered mutation testing skill for Claude Code.
+MutantX is AI-powered mutation testing, shipped as a Claude Code plugin. Claude writes the
+mutants and analyses the survivors; a stdlib Python runner does everything mechanical.
 
-## How MutantX Works
-
-MutantX is a set of Claude Code skills (markdown instruction files) that guide the AI through mutation testing. There is no traditional runtime code — the "source" is the skill specifications in `src/skills/` and `src/agents/`.
-
-## Project Structure
+## Project structure
 
 ```
-src/
-├── skills/           # Claude Code skills (copy to ~/.claude/skills/)
-│   ├── mutate/       # Main orchestrator — runs all phases
-│   ├── mx-detect/    # Phase 1: project detection
-│   ├── mx-generate/  # Phase 2: mutant generation
-│   ├── mx-test/      # Phase 3: mutant testing
-│   └── mx-report/    # Phase 4: reporting
-└── agents/           # Claude Code agents (copy to ~/.claude/agents/)
-    └── mx-agent.md   # Autonomous mutation testing agent
-demos/
-├── python/           # Python demo project
-└── cpp/              # C++ demo project
+.claude-plugin/        plugin manifest and marketplace listing
+skills/mutate/
+  SKILL.md             the skill: workflow Claude follows for /mutantx:mutate
+  runner.py            plan, add, capture, run, status, report, annotate, config, where, gc
+  languages/*.md       per-language mutation guides (TypeScript, Python, Go, C++)
+tests/test_runner.py   end-to-end tests; each builds a throwaway repo in a temp dir
+demos/python, demos/cpp  small projects with deliberate test gaps
 ```
 
-## What to Contribute
+`CLAUDE.md` lists the invariants the runner must keep (it never writes to the user's repo,
+Claude never writes diffs, how mutants and results are keyed, what the score excludes).
 
-### Skill Improvements
+## Setup
 
-The skill files in `src/skills/` define how Claude performs mutation testing. Good contributions include:
+```bash
+git clone git@github.com:Claritune/mutantx.git && cd mutantx
+./install.sh            # links the repo as a plugin in ~/.claude/skills/mutantx
+python3 -m pytest tests -q
+```
 
-- **New mutation categories** — adding realistic bug patterns that the AI should generate
-- **Better language support** — improving detection for specific languages or build systems
-- **Edge case handling** — improving behavior for monorepos, large projects, or unusual setups
-- **Report quality** — better explanations, suggestions, or formatting in the output report
+The tests skip languages whose toolchain is missing. Never build test fixtures inside this
+repository: use pytest's `tmp_path`.
 
-### Demo Projects
+## What to contribute
 
-Demo projects in `demos/` should be small, self-contained projects that:
+- **Mutation guidance:** sharper, realistic bug patterns in `languages/*.md`, or a guide for a
+  new language. Give the category, a one-line description and a concrete example.
+- **Runner:** better command detection for a build system or test runner, compile-error and
+  crash patterns, speedups. Add an end-to-end test for each behaviour change.
+- **Demos:** small, self-contained projects with a README, real logic, and tests that
+  deliberately miss some cases. No external services.
+- **Roadmap items:** see `ROADMAP.md`.
 
-- Have a clear `README.md` with setup instructions
-- Include source code with enough logic to generate interesting mutations
-- Have tests that deliberately miss some edge cases (so mutation testing has something to find)
-- Work without external services or complex setup
+## Checks before a pull request
 
-### Documentation
-
-README improvements, usage examples, and guides are always welcome.
-
-## Guidelines
-
-1. **Keep skills focused.** Each `mx-*` skill handles one phase. Don't mix concerns.
-2. **Test with demos.** Run `/mutate` on the demo projects to verify changes work.
-3. **Be specific in instructions.** The skills are prompts for an AI — clarity matters more than brevity.
-4. **Document mutation categories.** If adding a new category, include the category name, description, and a concrete example.
-
-## Submitting Changes
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Test by installing the skills locally and running `/mutate` on a demo project
-5. Open a pull request with a clear description of what changed and why
+1. `python3 -m pytest tests -q` passes.
+2. `claude plugin validate .` passes.
+3. If the skill changed, run `/mutantx:mutate` on a demo and read the report.
+4. Bump `version` in `.claude-plugin/plugin.json` for a user-visible change.
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the MIT License.
+By contributing, you agree that your contributions are licensed under the MIT License.

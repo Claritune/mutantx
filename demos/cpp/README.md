@@ -13,11 +13,15 @@ make clean  # remove build artifacts
 
 ## Run MutantX
 
-From this directory inside Claude Code:
+From the repository root in Claude Code, with the MutantX plugin installed:
 
 ```
-/mutate test-cmd="make test"
+/mutantx:mutate files="demos/cpp/calculator.cpp"
 ```
+
+MutantX finds the Makefile, builds with `make -j` and tests with `make test` in `demos/cpp`,
+inside a sandbox copy. The tests use `assert()`: a failed assert aborts the test binary, and
+MutantX counts it as an ordinary kill, not a crash.
 
 ## Intentional test gaps
 

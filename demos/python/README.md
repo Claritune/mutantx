@@ -5,9 +5,7 @@ demonstrate what AI-powered mutation testing uncovers.
 
 ## Setup
 
-```bash
-pip install pytest
-```
+pytest must be importable by `python3` (`pip install pytest`, or run from a venv that has it).
 
 ## Run tests
 
@@ -20,11 +18,14 @@ All tests pass -- the code is correct. But the test suite has blind spots.
 
 ## Run MutantX
 
-From the project root in Claude Code:
+From the repository root in Claude Code, with the MutantX plugin installed:
 
 ```
-/mutate files="demos/python/calculator.py" test-cmd="pytest demos/python"
+/mutantx:mutate files="demos/python/calculator.py"
 ```
+
+MutantX detects pytest and runs it in `demos/python`. Nothing is written into the repo; results
+and the report go to `~/.mutantx`.
 
 ## What MutantX will find
 
