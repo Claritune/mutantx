@@ -1,2 +1,11 @@
+# Python
 __pycache__/
+*.pyc
 .pytest_cache/
+
+# Demo build artifacts
+demos/cpp/test_runner
+demos/cpp/*.o
+
+# OS
+.DS_Store
